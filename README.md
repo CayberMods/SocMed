@@ -7,8 +7,8 @@
 </div>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.0-blue.svg?style=for-the-badge">
-  <img src="https://img.shields.io/badge/python-3.6+-green.svg?style=for-the-badge">
+  <img src="https://img.shields.io/badge/version-2.1-blueviolet.svg?style=for-the-badge">
+  <img src="https://img.shields.io/badge/python-3.8%2B-green.svg?style=for-the-badge">
   <img src="https://img.shields.io/badge/license-MIT-red.svg?style=for-the-badge">
   <img src="https://img.shields.io/badge/platform-linux%20%7C%20windows-lightgrey?style=for-the-badge">
   <img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=for-the-badge">
@@ -29,10 +29,12 @@
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Usage](#usage)
+- [Telegram Bot Mode](#telegram-bot-mode)
 - [Broken Link Detection](#broken-link-detection)
 - [Database & History](#database--history)
 - [Proxy Support](#proxy-support)
 - [Custom Rules](#custom-rules)
+- [Rich Terminal UI](#rich-terminal-ui)
 - [Color Support](#color-support)
 - [Results & Interpretation](#results--interpretation)
 - [Troubleshooting](#troubleshooting)
@@ -46,7 +48,7 @@
 
 ## Overview
 
-**SOCMED v2.0** is an advanced tool for discovering, verifying, and analyzing social media links on websites. It is specifically designed to help cybersecurity professionals identify potential **Broken Link Hijacking** vulnerabilities through automated validation.
+**SOCMED v2.1** is an advanced tool for discovering, verifying, and analyzing social media links on websites. It is specifically designed to help cybersecurity professionals identify potential **Broken Link Hijacking** vulnerabilities through automated validation.
 
 ### What is Broken Link Hijacking?
 
@@ -79,6 +81,8 @@
 | **Rate Limiting** | Automatic rate limiting to avoid detection | Yes |
 | **User-Agent Rotation** | Random User-Agent for each request | Yes |
 | **Hex Color Support** | True Color & 256 color terminal display | Yes |
+| **Rich Terminal UI** | Panels, tables, badges, and live progress powered by Rich | Yes |
+| **Telegram Bot Mode** | Run scans and manage results from Telegram with `--telegram-run` | Yes |
 | **Concurrent Processing** | Multi-threaded for maximum speed | Yes |
 | **Custom Rules** | YAML-based custom search rules | Yes |
 | **Multiple Export Formats** | JSON, CSV, TXT, and SQLite | Yes |
@@ -95,7 +99,7 @@
 ### Prerequisites
 
 ```bash
-# Python 3.6 or later
+# Python 3.8 or later
 python --version
 
 # Install pip
@@ -122,7 +126,11 @@ pip install -r requirements.txt
 
 config/config.yaml
 
-Create a config/config.yaml file for advanced configuration:
+Create your local config from the example, then edit it:
+
+```bash
+cp config/config.example.yaml config/config.yaml
+```
 
 ```yaml
 proxy:
@@ -156,6 +164,10 @@ Using Config
 ```bash
 python socmed.py -l domains.txt -config config/config.yaml -all
 ```
+
+`config/config.yaml` is gitignored because it can contain a real bot token and proxy credentials. Keep the example file in sync and never commit the local config.
+
+For the Telegram bot token, whitelist, and startup flow, see [Telegram Bot Mode](#telegram-bot-mode).
 
 ---
 
@@ -222,6 +234,12 @@ Test Color Support
 python socmed.py --test-colors
 ```
 
+Run as Telegram Bot
+
+```bash
+python socmed.py --telegram-run -config config/config.yaml
+```
+
 Full Parameter List
 
 Parameter Shorthand Description Default
@@ -230,11 +248,14 @@ Parameter Shorthand Description Default
 - --timeout -t Request timeout (seconds) 10
 - --workers -w Number of concurrent workers 20
 - --verbose -v Verbose mode False
+- --quiet  Hide errors and progress False
+- --version  Show version 
 - --test-colors  Test color support 
 - --json  Export results to JSON False
 - --csv  Export results to CSV False
 - --db  Save results to database False
 - --history  Show scan history False
+- --telegram-run  Run the Telegram bot controller False
 - --proxy  Proxy URL 
 - --config  Configuration file (YAML) 
 - --instagram -ig Scan Instagram False
@@ -272,11 +293,177 @@ Supported Platforms
 
 ---
 
+## Telegram Bot Mode
+
+SOCMED can run as a Telegram bot controller. The same scanning engine, broken link detection, proxy, rate limiting, and export logic run in the background, while the bot gives you an inline-button menu and a set of slash commands from any Telegram client.
+
+### Requirements
+
+- `python-telegram-bot` (already listed in `requirements.txt`)
+- A bot token from [@BotFather](https://t.me/BotFather)
+- `subfinder` in `PATH` if you want to use the subfinder feature (the scan itself does not need it)
+- Outbound internet access from the host running the bot
+
+### Optional External Tool: subfinder
+
+`subfinder` is not a Python package. It is a Go binary maintained by ProjectDiscovery, so it cannot be installed from `requirements.txt` or with `pip`. SOCMED only calls the installed binary as an external process and does not bundle or redistribute it.
+
+- License: MIT
+- Copyright: ProjectDiscovery, Inc.
+- Invoking an MIT-licensed binary as an external tool does not copy or redistribute its source
+- If you redistribute the `subfinder` binary yourself, include its MIT license text
+- Users install `subfinder` on their own machine; `requirements.txt` stays Python-only
+
+Install options:
+
+```bash
+go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest
+```
+
+```bash
+brew install subfinder
+```
+
+Verify the binary is on `PATH`:
+
+```bash
+subfinder -version
+```
+
+### Configure the Bot
+
+Create the local config from the example and fill the `telegram` block:
+
+```bash
+cp config/config.example.yaml config/config.yaml
+```
+
+```yaml
+telegram:
+  enabled: true
+  bot_token: "123456789:AAExampleTokenFromBotFather"
+  chat_id: null
+  allowed_users: []
+
+domain_file: "domains.txt"
+
+platforms:
+  - all
+
+timeout: 10
+workers: 20
+
+proxy:
+  enabled: false
+  type: http
+  host: 127.0.0.1
+  port: 8080
+  username: ""
+  password: ""
+
+rate_limit:
+  enabled: true
+  time_window: 60
+  max_requests: 50
+  auto_adjust: true
+
+subfinder:
+  enabled: true
+  recursive: false
+  output: "domain.txt"
+```
+
+Field notes:
+
+- `telegram.bot_token` — required. The controller reads this first and exits if it is empty.
+- `telegram.chat_id` — optional, reserved for a fixed chat identifier. The bot replies to whichever chat sends the command.
+- `telegram.allowed_users` — empty list means any Telegram user can use the bot. Add numeric Telegram user IDs to restrict access to a whitelist.
+- `platforms` — default platform list for scans when `/scan` is used without arguments.
+- `domain_file` — file loaded automatically on startup if it exists.
+- `subfinder.recursive` — default recursive mode for subdomain discovery.
+- Proxy, rate limit, timeout, workers, and user agents are the same options used by the CLI scanner.
+
+### Run the Bot
+
+```bash
+python socmed.py --telegram-run -config config/config.yaml
+```
+
+`-config` is required for `--telegram-run`. Without it the controller refuses to start:
+
+```text
+FAIL  Config file required for Telegram mode. Use -config config.yaml
+```
+
+You can also launch the controller module directly:
+
+```bash
+python telegram_c2.py config/config.yaml
+```
+
+When run directly, the config path defaults to `config/config.yaml` if no argument is supplied.
+
+Successful startup prints the SOCMED banner, the config path, and the runtime settings, then starts polling Telegram:
+
+```text
+ INFO  Config  config/config.yaml
+ INFO  User data directory  user_data/
+ OK    Bot started. Press Ctrl+C to stop
+ INFO  Runtime settings  timeout 30s · max retries 3 · isolated user data
+```
+
+### Using the Bot
+
+1. Open your bot in Telegram and send `/start`.
+2. The main menu appears with inline buttons: **Start Scan**, **Status**, **History**, **Domains**, **Upload File**, **Subfinder**, **Recursive toggle**, **Saved Files**, **Config**, and **Help**.
+3. Load targets using one of these methods:
+   - Send a `.txt` file containing domains, one per line.
+   - Paste multiple domains in one message, one per line.
+   - Send a single domain or URL, which clears the previous list and runs `subfinder` against that target.
+4. Start a scan with `/scan`, the **Start Scan** button, or choose platforms through the inline selection menu.
+5. Monitor with `/status`, then collect output with `/export`, `/history`, or `/broken`.
+
+All per-user data is isolated under `user_data/<chat_id>/`:
+
+```text
+user_data/<chat_id>/
+├── domains/
+├── results/
+└── subdomains/
+```
+
+### Bot Command Reference
+
+| Command | Description |
+|---------|-------------|
+| `/start` | Main menu with inline buttons |
+| `/help` | Command list and usage tips |
+| `/scan` | Start a scan with the currently selected platforms |
+| `/scan all` | Start a scan against all platforms |
+| `/scan instagram twitter github` | Start a scan against named platforms only |
+| `/status` | Show scan or subfinder progress |
+| `/stop` | Stop the running scan or subfinder job |
+| `/clear` | Clear loaded domains and saved domain/subdomain files |
+| `/domains` | Show the current domain list |
+| `/subfinder` | Show subfinder instructions and how to start a run |
+| `/subfinder recursive` | Toggle recursive subdomain mode |
+| `/load` | Load saved domains for this chat |
+| `/saved` | List saved files for this chat |
+| `/delete <filename>` | Delete a saved file |
+| `/export` | Export scan results |
+| `/history` | Show scan history |
+| `/broken` | Show broken links from the last scan |
+| `/config` | Show active proxy, rate limit, domains, platforms, and recursive state |
+
+Data sent by the bot is saved per Telegram chat ID, so multiple authorized users can work independently without sharing domain lists or results.
+
+---
+
 ## Broken Link Detection
 
 How It Works
 
-SOCMED v2.0 uses intelligent detection algorithms to verify if social media links are active or broken:
+SOCMED v2.1 uses intelligent detection algorithms to verify if social media links are active or broken:
 
 1. HTTP Status Code Check - Detects 404, 410, and other error codes
 2. Content Analysis - Parses HTML for error messages and patterns
@@ -436,6 +623,46 @@ python socmed.py -l domains.txt -custom custom_rules.yaml -all
 # Verbose for debugging
 python socmed.py -l domains.txt -custom custom_rules.yaml -v
 ```
+
+---
+
+## Rich Terminal UI
+
+SOCMED v2.1 ships a full Rich-powered interface. The scanning engine, loading logic, and processing pipeline are unchanged — only the presentation layer got the upgrade.
+
+What you get:
+
+- · Gradient banner with randomized neon palette on every launch
+- · Color-coded status badges (`INFO`, `OK`, `WARN`, `FAIL`, `DBG`)
+- · Live progress bar with spinner, counter, and elapsed time
+- · Rounded summary tables for platform stats and discovered links
+- · Broken/active link verification with per-link streaming output
+- · Rich history table for `--history`
+- · Hex swatch preview for `--test-colors`
+
+Example startup:
+
+```bash
+python socmed.py -l domains.txt -all
+```
+
+Output shape:
+
+```text
+╭────────────────────────────── SOCMED ───────────────────────────────╮
+│   $$$$$$\   ...                                                     │
+│   SOCMED  v2.1  •  CayberMods  •  social media link discovery       │
+╰─────────────────────────────────────────────────────────────────────╯
+
+ INFO  Loaded 12 domains  domains.txt
+ INFO  Platforms  instagram, telegram, youtube, ... 
+ INFO  Processing 12 domains  20 workers
+ ⠹ Scanning ━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━  8/12  •  00:03
+  ❯ 200  https://example.com  nginx  0.42s
+      └ INSTAGRAM  https://instagram.com/example
+```
+
+The progress bar, rate limiting, threading, broken link detection, exports, and database writes behave exactly as before.
 
 ---
 
@@ -652,6 +879,7 @@ Security Resources
 - · Python Community - For an amazing programming language
 - · Requests Team - For a powerful HTTP library
 - · Colorama Developers - For terminal color support
+- · Rich Developers - For panels, tables, and live terminal rendering
 - · Security Researchers - For sharing knowledge and best practices
 - · Open Source Community - For tools and inspiration
 
@@ -660,8 +888,22 @@ Security Resources
 Version History
 
 Version Date Changes
+- 2.1 2026-12-09 UI refresh: Rich panels, tables, badges, live progress, redesigned banner
 - 2.0 2026-07-07 Major update: Database, Proxy, Broken Link Detection, Export formats
 - 1.0 2026-06-22 Initial release with basic features
+
+What's New in v2.1
+
+- · Rich-powered terminal interface with gradient banner
+- · Rounded tables for platform statistics and discovered links
+- · Summary tables for scan history
+- · Live progress bar with spinner, counter, and elapsed time
+- · Color-coded status badges and platform tags
+- · Streaming broken/active link verification output
+- · Hex swatch preview on `--test-colors`
+- · `--version` flag
+- · Full Telegram Bot Mode documentation with config, startup, commands, and per-user storage
+- · Loading, processing, exports, and database behavior unchanged
 
 What's New in v2.0
 

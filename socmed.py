@@ -1,7 +1,3 @@
-#!/usr/bin/env python3
-"""
-SOCMED - By CayberMods V2.0
-"""
 import requests
 import re
 import sys
@@ -14,35 +10,24 @@ import csv
 import sqlite3
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from colorama import init, Fore, Style, Back
 import threading
 from urllib.parse import urlparse
 import random
+
+from rich.text import Text
+
 from modular.banner import print_banner
 from modular.broken_checker import check_broken_link, PLATFORM_CHECKERS
-
-init(autoreset=True)
+from modular.telegram import TelegramNotifier
+from modular import rich_ui as ui
 
 print_lock = threading.Lock()
 
+
 def safe_print(message):
     with print_lock:
-        print(message)
+        ui.console.print(message, soft_wrap=True)
 
-class LoadingAnimation:
-    
-    @staticmethod
-    def loading_bar(iteration, total, prefix='', suffix='', length=40, fill='█'):
-        percent = 100 * (iteration / float(total))
-        filled_length = int(length * iteration // total)
-        bar = fill * filled_length + '-' * (length - filled_length)
-        return f'\r{prefix} |{bar}| {percent:.1f}% {suffix}'
-    
-    @staticmethod
-    def spinner():
-        symbols = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
-        for symbol in symbols:
-            yield symbol
 
 class ColorUtils:
     @staticmethod
@@ -52,20 +37,18 @@ class ColorUtils:
         try:
             hex_color = hex_color.lstrip('#')
             if len(hex_color) == 3:
-                hex_color = ''.join([c*2 for c in hex_color])
+                hex_color = ''.join([c * 2 for c in hex_color])
             r = int(hex_color[0:2], 16)
             g = int(hex_color[2:4], 16)
             b = int(hex_color[4:6], 16)
             if ColorUtils.supports_true_color():
                 if is_background:
                     return f"\033[48;2;{r};{g};{b}m"
-                else:
-                    return f"\033[38;2;{r};{g};{b}m"
-            else:
-                return ColorUtils.rgb_to_256(r, g, b, is_background)
-        except:
+                return f"\033[38;2;{r};{g};{b}m"
+            return ColorUtils.rgb_to_256(r, g, b, is_background)
+        except Exception:
             return None
-    
+
     @staticmethod
     def rgb_to_256(r, g, b, is_background=False):
         if r == g == b:
@@ -80,7 +63,7 @@ class ColorUtils:
         if is_background:
             return f"\033[48;5;{color_index}m"
         return f"\033[38;5;{color_index}m"
-    
+
     @staticmethod
     def supports_true_color():
         term = os.environ.get('TERM', '')
@@ -101,21 +84,21 @@ class ColorUtils:
             return None
         hex_color = hex_color.lstrip('#')
         if len(hex_color) == 3:
-            hex_color = ''.join([c*2 for c in hex_color])
+            hex_color = ''.join([c * 2 for c in hex_color])
         try:
             r = int(hex_color[0:2], 16)
             g = int(hex_color[2:4], 16)
             b = int(hex_color[4:6], 16)
             return (r, g, b)
-        except:
+        except Exception:
             return None
 
+
 class DatabaseManager:
-    
     def __init__(self, db_path="scans.db"):
         self.db_path = db_path
         self.init_db()
-    
+
     def init_db(self):
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
@@ -133,14 +116,13 @@ class DatabaseManager:
         ''')
         conn.commit()
         conn.close()
-    
+
     def save_scan(self, results):
         if not results:
             return
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         timestamp = datetime.now().isoformat()
-        
         for result in results:
             if result.get('link') and result['link'] not in ['Not Found', 'Error']:
                 try:
@@ -156,12 +138,11 @@ class DatabaseManager:
                         result.get('server', ''),
                         result.get('response_time', 0)
                     ))
-                except Exception as e:
-                    print(f"[DEBUG] Save error: {e}")
-        
+                except Exception:
+                    pass
         conn.commit()
         conn.close()
-    
+
     def get_history(self, limit=100):
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
@@ -175,32 +156,30 @@ class DatabaseManager:
         conn.close()
         return results
 
+
 class ProxyManager:
-     
     def __init__(self, config=None):
         self.config = config or {}
         self.proxies = {}
         self.enabled = self.config.get('enabled', False)
-        
         if self.enabled:
             proxy_type = self.config.get('type', 'http')
             host = self.config.get('host', '127.0.0.1')
             port = self.config.get('port', 8080)
             username = self.config.get('username', '')
             password = self.config.get('password', '')
-            
             proxy_url = f"{proxy_type}://"
             if username and password:
                 proxy_url += f"{username}:{password}@"
             proxy_url += f"{host}:{port}"
-            
             self.proxies = {
                 'http': proxy_url,
                 'https': proxy_url
             }
-    
+
     def get_proxies(self):
         return self.proxies if self.enabled else None
+
 
 class SocMedChecker:
     def __init__(self, timeout=10, max_workers=20, verbose=False, quiet=False, config=None):
@@ -215,54 +194,36 @@ class SocMedChecker:
         self.lock = threading.Lock()
         self.custom_rules = []
         self.platforms = {}
-        self.color_cache = {}
         self.broken_links = []
         self.active_links = []
         self.completed_count = 0
         self.total_domains = 0
         self.error_count = 0
-        
+        self.progress = None
+        self.progress_task = None
+
         self.session = requests.Session()
         proxy_manager = ProxyManager(self.config.get('proxy', {}))
         if proxy_manager.enabled:
             self.session.proxies.update(proxy_manager.get_proxies())
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Proxy enabled: {self.config['proxy']['type']}://{self.config['proxy']['host']}:{self.config['proxy']['port']}{Fore.RESET}{Style.RESET_ALL}")
-        
+                proxy = self.config['proxy']
+                ui.emit("INF", "Proxy enabled", f"{proxy['type']}://{proxy['host']}:{proxy['port']}")
+
         self.user_agents = self.config.get('user_agents', [
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         ])
-        
+
         self.rate_limit = self.config.get('rate_limit', {})
         self.request_count = 0
         self.rate_limit_start = time.time()
         self.auto_adjust = self.rate_limit.get('auto_adjust', True)
         self.rate_limit_warning_shown = False
-        
+
         self.db = DatabaseManager('scans.db')
-        
-        self.color_map = {
-            'instagram': Fore.MAGENTA,
-            'telegram': Fore.CYAN,
-            'youtube': Fore.RED,
-            'tiktok': Fore.MAGENTA,
-            'twitter': Fore.BLUE,
-            'facebook': Fore.BLUE,
-            'linkedin': Fore.BLUE,
-            'github': Fore.WHITE,
-            'reddit': Fore.CYAN,
-            'discord': Fore.MAGENTA,
-            'spotify': Fore.GREEN,
-            'medium': Fore.WHITE,
-            'twitch': Fore.MAGENTA,
-            'threads': Fore.CYAN,
-            'pinterest': Fore.RED,
-            'snapchat': Fore.YELLOW,
-            'onlyfans': Fore.RED
-        }
-        
+
         self.platform_patterns = {
             'instagram': [
                 r'(?:https?:)?\/\/(?:www\.)?instagram\.com\/([a-zA-Z0-9_\.]+)',
@@ -322,7 +283,7 @@ class SocMedChecker:
                 r'twitch\.tv\/([a-zA-Z0-9_]+)',
             ],
         }
-        
+
         self.platform_shortcuts = {
             'ig': 'instagram',
             'tele': 'telegram',
@@ -338,7 +299,7 @@ class SocMedChecker:
             'md': 'medium',
             'tc': 'twitch'
         }
-        
+
     def load_config(self, config_file):
         try:
             with open(config_file, 'r', encoding='utf-8') as f:
@@ -348,9 +309,14 @@ class SocMedChecker:
                     return True
         except Exception as e:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Loading config: {e}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("ERR", "Loading config", str(e))
         return False
-    
+
+    def mark_broken_links(self):
+        for result in self.results:
+            if result.get('link') and result['link'] not in ['Not Found', 'Error']:
+                result['broken'] = any(b['url'] == result['link'] for b in self.broken_links)
+
     def load_custom_rules(self, filename):
         try:
             with open(filename, 'r', encoding='utf-8') as f:
@@ -362,69 +328,49 @@ class SocMedChecker:
                 return True
         except Exception as e:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Loading custom rules: {e}{Style.RESET_ALL}")
+                ui.emit("ERR", "Loading custom rules", str(e))
             return False
-    
+
     def check_rate_limit(self):
         if not self.rate_limit.get('enabled', True):
             return True
-        
         current_time = time.time()
         time_window = self.rate_limit.get('time_window', 60)
         max_requests = self.rate_limit.get('max_requests', 50)
-        
         if current_time - self.rate_limit_start > time_window:
             self.request_count = 0
             self.rate_limit_start = current_time
-        
         if self.request_count >= max_requests:
             wait_time = time_window - (current_time - self.rate_limit_start)
             if wait_time > 0 and not self.rate_limit_warning_shown:
                 self.rate_limit_warning_shown = True
-                sys.stdout.write('\r' + ' ' * 80 + '\r')
-                sys.stdout.flush()
                 if not self.quiet:
-                    safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[WRN] Rate limit reached, waiting {wait_time:.1f}s{Fore.RESET}{Style.RESET_ALL}")
+                    ui.emit("WRN", "Rate limit reached", f"waiting {wait_time:.1f}s")
                 time.sleep(wait_time)
                 self.request_count = 0
                 self.rate_limit_start = time.time()
                 self.rate_limit_warning_shown = False
                 self.update_progress()
             return True
-        
         self.request_count += 1
         return True
-    
+
     def update_progress(self):
-        if self.total_domains > 0:
-            bar = LoadingAnimation.loading_bar(
-                self.completed_count, 
-                self.total_domains,
-                prefix=f'{Style.BRIGHT}{Fore.CYAN}Progress{Fore.RESET}{Style.RESET_ALL}',
-                suffix=f'{Style.BRIGHT}{Fore.GREEN}{self.completed_count}/{self.total_domains}\n{Fore.RESET}{Style.RESET_ALL}'
+        if self.progress is not None and self.total_domains > 0:
+            self.progress.update(
+                self.progress_task,
+                completed=self.completed_count,
+                total=self.total_domains
             )
-            sys.stdout.write('\r' + bar)
-            sys.stdout.flush()
-    
-    def get_platform_color(self, platform, is_background=False):
-        cache_key = f"{platform}_{is_background}"
-        if cache_key in self.color_cache:
-            return self.color_cache[cache_key]
-        
-        color = self.color_map.get(platform.lower(), Fore.GREEN if not is_background else Back.GREEN)
-        self.color_cache[cache_key] = color
-        return color
-    
+
     def get_random_user_agent(self):
         return random.choice(self.user_agents)
-    
+
     def find_social_links(self, html, domain):
         links = {}
-        
         for platform, patterns in self.platform_patterns.items():
             if not self.platforms.get('all', False) and not self.platforms.get(platform, False):
                 continue
-            
             found = set()
             for pattern in patterns:
                 matches = re.findall(pattern, html, re.IGNORECASE)
@@ -434,18 +380,15 @@ class SocMedChecker:
                         link = self.build_platform_link(platform, username)
                         if link:
                             found.add(link)
-            
             if found:
                 links[platform] = list(found)
-        
+
         for rule in self.custom_rules:
             platform = rule.get('name', '').lower()
             if not platform:
                 continue
-            
             if platform in self.platforms and not self.platforms.get(platform, True) and not self.platforms.get('all', False):
                 continue
-            
             found = set()
             for pattern in rule.get('regex', []):
                 matches = re.findall(pattern, html, re.IGNORECASE)
@@ -459,12 +402,10 @@ class SocMedChecker:
                         else:
                             link = f"https://{platform}.com/{username}"
                         found.add(link)
-            
             if found:
                 links[platform] = list(found)
-        
         return links
-    
+
     def build_platform_link(self, platform, username):
         platform_map = {
             'instagram': f"https://instagram.com/{username}",
@@ -482,42 +423,32 @@ class SocMedChecker:
             'twitch': f"https://twitch.tv/{username}"
         }
         return platform_map.get(platform)
-    
+
     def check_domain(self, domain):
         if not domain.startswith(('http://', 'https://')):
             domain = 'https://' + domain
-        
         if not self.check_rate_limit():
             return
-        
         try:
             start_time = time.time()
-            
             self.session.headers.update({
                 'User-Agent': self.get_random_user_agent()
             })
-            
             response = self.session.get(domain, timeout=self.timeout, allow_redirects=True)
             status_code = response.status_code
             response_time = time.time() - start_time
-            
             server = response.headers.get('Server', 'Unknown')
-            
-            sys.stdout.write('\r' + ' ' * 80 + '\r')
-            sys.stdout.flush()
-            
+
             if status_code == 200:
                 if not self.quiet:
-                    safe_print(f"{Style.BRIGHT}{Fore.GREEN}[{status_code}] {Fore.CYAN}{domain}{Fore.RESET} | {server} | {response_time:.2f}s{Style.RESET_ALL}")
-                
+                    ui.status_line(status_code, domain, server, response_time)
                 if self.verbose:
                     title_match = re.search(r'<title[^>]*>([^<]+)</title>', response.text, re.IGNORECASE)
                     title = title_match.group(1).strip() if title_match else 'No Title'
                     if not self.quiet:
-                        safe_print(f"{Style.BRIGHT}{Fore.WHITE}    Title: {title}{Fore.RESET}{Style.RESET_ALL}")
-                
+                        ui.detail("Title", title)
+
                 social_links = self.find_social_links(response.text, domain)
-                
                 with self.lock:
                     if social_links:
                         for platform, links in social_links.items():
@@ -533,10 +464,8 @@ class SocMedChecker:
                                 self.results.append(result)
                                 self.total_found += 1
                                 self.stats[platform] = self.stats.get(platform, 0) + 1
-                                
                                 if not self.quiet:
-                                    platform_color = self.get_platform_color(platform)
-                                    safe_print(f"{Style.BRIGHT}{platform_color}    [{platform.upper()}] {link}{Fore.RESET}{Style.RESET_ALL}")
+                                    ui.platform_line(platform, link)
                     else:
                         result = {
                             'status': status_code,
@@ -547,12 +476,11 @@ class SocMedChecker:
                             'response_time': response_time
                         }
                         self.results.append(result)
-                        
+
             elif 300 <= status_code < 400:
                 location = response.headers.get('Location', '')
                 if not self.quiet:
-                    safe_print(f"{Style.BRIGHT}{Fore.YELLOW}[{status_code}] {Fore.CYAN}{domain}{Fore.RESET} -> {location} | {response_time:.2f}s{Style.RESET_ALL}")
-                
+                    ui.status_line(status_code, domain, server, response_time, f"→ {location}" if location else None)
                 if location:
                     try:
                         redirect_resp = self.session.get(location, timeout=self.timeout)
@@ -571,13 +499,12 @@ class SocMedChecker:
                                         self.total_found += 1
                                         self.stats[platform] = self.stats.get(platform, 0) + 1
                                         if not self.quiet:
-                                            platform_color = self.get_platform_color(platform)
-                                            safe_print(f"{Style.BRIGHT}{platform_color}    [{platform.upper()}] {link}{Fore.RESET}{Style.RESET_ALL}")
-                    except:
+                                            ui.platform_line(platform, link)
+                    except Exception:
                         pass
             else:
                 if not self.quiet:
-                    safe_print(f"{Style.BRIGHT}{Fore.RED}[{status_code}] {Fore.CYAN}{domain}{Fore.RESET} | {server} | {response_time:.2f}s{Style.RESET_ALL}")
+                    ui.status_line(status_code, domain, server, response_time)
                 with self.lock:
                     result = {
                         'status': status_code,
@@ -588,187 +515,188 @@ class SocMedChecker:
                         'response_time': response_time
                     }
                     self.results.append(result)
-                    
+
         except requests.exceptions.Timeout:
-            sys.stdout.write('\r' + ' ' * 80 + '\r')
-            sys.stdout.flush()
             if self.verbose and not self.quiet:
-                safe_print(f"{Style.DIM}{Fore.YELLOW}[!] Timeout: {domain}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("WRN", "Timeout", domain)
             with self.lock:
                 self.error_count += 1
-                result = {
+                self.results.append({
                     'status': 'Timeout',
                     'website': domain,
                     'platform': 'error',
                     'link': 'Error',
                     'server': 'Unknown',
                     'response_time': self.timeout
-                }
-                self.results.append(result)
-            
+                })
         except requests.exceptions.ConnectionError:
-            sys.stdout.write('\r' + ' ' * 80 + '\r')
-            sys.stdout.flush()
             if self.verbose and not self.quiet:
-                safe_print(f"{Style.DIM}{Fore.RED}[!] Connection Error: {domain}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("ERR", "Connection error", domain)
             with self.lock:
                 self.error_count += 1
-                result = {
+                self.results.append({
                     'status': 'Connection Error',
                     'website': domain,
                     'platform': 'error',
                     'link': 'Error',
                     'server': 'Unknown',
                     'response_time': 0
-                }
-                self.results.append(result)
-            
+                })
         except Exception as e:
-            sys.stdout.write('\r' + ' ' * 80 + '\r')
-            sys.stdout.flush()
             if self.verbose and not self.quiet:
-                safe_print(f"{Style.DIM}{Fore.RED}[!] Error: {domain} - {str(e)}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("ERR", "Request failed", f"{domain} · {e}")
             with self.lock:
                 self.error_count += 1
-                result = {
+                self.results.append({
                     'status': 'Error',
                     'website': domain,
                     'platform': 'error',
                     'link': 'Error',
                     'server': 'Unknown',
                     'response_time': 0
-                }
-                self.results.append(result)
-        
+                })
+
         with self.lock:
             self.completed_count += 1
             self.update_progress()
-    
+
     def process_domains(self, domains):
         self.total_domains = len(domains)
         if not self.quiet:
-            safe_print(f"\n{Style.BRIGHT}{Fore.CYAN}[INF] Processing {len(domains)} domains with {self.max_workers} workers{Fore.RESET}{Style.RESET_ALL}")
-            safe_print("")
-        
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = {executor.submit(self.check_domain, domain): domain for domain in domains}
-            
-            for future in as_completed(futures):
-                try:
-                    future.result()
-                except Exception:
-                    pass
-        
-        sys.stdout.write('\r' + ' ' * 80 + '\r')
-        sys.stdout.flush()
+            ui.emit("INF", f"Processing {len(domains)} domains", f"{self.max_workers} workers")
+
+        self.progress = ui.make_progress("Scanning")
+        self.progress_task = self.progress.add_task("Scanning", total=self.total_domains)
+        with self.progress:
+            with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+                futures = {executor.submit(self.check_domain, domain): domain for domain in domains}
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except Exception:
+                        pass
+        self.progress = None
+        self.progress_task = None
+
         if not self.quiet:
-            safe_print("")
-        
+            ui.console.print()
+
         self.print_error_summary()
         self.check_broken_links()
         self.export_broken_links("broken_links.txt")
-    
+
     def print_error_summary(self):
         if self.error_count > 0 and not self.quiet:
-            safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[!] {self.error_count} domains failed{Fore.RESET}{Style.RESET_ALL}")
+            ui.emit("WRN", f"{self.error_count} domains failed")
             if self.verbose:
                 errors = [r for r in self.results if r.get('status') in ['Timeout', 'Connection Error', 'Error']]
                 for error in errors[:5]:
-                    safe_print(f"{Style.DIM}  - {error['website']} ({error['status']}){Fore.RESET}{Style.RESET_ALL}")
+                    ui.detail("·", f"{error['website']} ({error['status']})")
                 if len(errors) > 5:
-                    safe_print(f"{Style.DIM}  ... and {len(errors)-5} more{Fore.RESET}{Style.RESET_ALL}")
-    
-    def check_broken_links(self):       
+                    ui.detail("·", f"and {len(errors) - 5} more")
+
+    def check_broken_links(self):
         broken_links = []
         active_links = []
         results = [r for r in self.results if r.get('link') and r['link'] not in ['Not Found', 'Error']]
-        
+
         if not results:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[WRN] No links to check for broken status{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("WRN", "No links to check for broken status")
             return [], []
-        
+
         if not self.quiet:
-            safe_print(f"\n{Style.BRIGHT}{Fore.CYAN}[INF] Checking {len(results)} links for broken status...{Fore.RESET}{Style.RESET_ALL}")
-        
-        for result in results:
-            platform = result.get('platform', '').lower()
-            url = result['link']        
-            status, detail = check_broken_link(platform, url)
-            
-            if status == "BROKEN":
-                broken_links.append({
-                    'platform': platform,
-                    'url': url,
-                    'source': result.get('website', ''),
-                    'detail': detail
-                })
-                if not self.quiet:
-                    safe_print(f"{Style.BRIGHT}{Fore.RED}[BROKEN-{platform.upper()}] {url} -> {result.get('website', '')} - {detail}{Fore.RESET}{Style.RESET_ALL}")
-            elif status == "ACTIVE":
-                active_links.append({
-                    'platform': platform,
-                    'url': url,
-                    'source': result.get('website', '')
-                })
-                if not self.quiet:
-                    safe_print(f"{Style.BRIGHT}{Fore.GREEN}[ACTIVE-{platform.upper()}] {url} -> {result.get('website', '')}{Fore.RESET}{Style.RESET_ALL}")
-            else:
-                if not self.quiet:
-                    safe_print(f"{Style.BRIGHT}{Fore.YELLOW}[ERROR-{platform.upper()}] {url} -> {result.get('website', '')} - {detail}{Fore.RESET}{Style.RESET_ALL}")
-            
-            time.sleep(0.3)
-        
+            ui.section("Broken Link Verification", f"{len(results)} links")
+
+        progress = None
+        task = None
         if not self.quiet:
-            safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Active links: {len(active_links)}{Fore.RESET}{Style.RESET_ALL}")
-            safe_print(f"{Style.BRIGHT}{Fore.RED}[INF] Broken links: {len(broken_links)}{Fore.RESET}{Style.RESET_ALL}")
-        
+            progress = ui.make_progress("Verifying links")
+            task = progress.add_task("Verifying links", total=len(results))
+            progress.start()
+
+        try:
+            for index, result in enumerate(results, 1):
+                platform = result.get('platform', '').lower()
+                url = result['link']
+                status, detail_text = check_broken_link(platform, url)
+
+                if status == "BROKEN":
+                    broken_links.append({
+                        'platform': platform,
+                        'url': url,
+                        'source': result.get('website', ''),
+                        'detail': detail_text
+                    })
+                    if not self.quiet:
+                        ui.link_status_line("BROKEN", platform, url, result.get('website', ''), detail_text)
+                elif status == "ACTIVE":
+                    active_links.append({
+                        'platform': platform,
+                        'url': url,
+                        'source': result.get('website', '')
+                    })
+                    if not self.quiet:
+                        ui.link_status_line("ACTIVE", platform, url, result.get('website', ''))
+                else:
+                    if not self.quiet:
+                        ui.link_status_line("ERROR", platform, url, result.get('website', ''), detail_text)
+
+                if progress is not None:
+                    progress.update(task, completed=index)
+                time.sleep(0.3)
+        finally:
+            if progress is not None:
+                progress.stop()
+
+        if not self.quiet:
+            ui.emit("OK", f"Active links: {len(active_links)}")
+            ui.emit("ERR", f"Broken links: {len(broken_links)}")
+
         self.broken_links = broken_links
         self.active_links = active_links
-        
         return broken_links, active_links
 
-    def export_broken_links(self, filename="broken_links.txt"):       
+    def export_broken_links(self, filename="broken_links.txt"):
         if not hasattr(self, 'broken_links'):
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[WRN] No broken links data. Run check_broken_links() first.{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("WRN", "No broken links data. Run check_broken_links() first.")
             return
-        
+
         if not self.broken_links:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] No broken links found{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("OK", "No broken links found")
             return
-        
+
         try:
             with open(filename, 'w', encoding='utf-8') as f:
-                f.write("="*70 + "\n")
+                f.write("=" * 70 + "\n")
                 f.write("BROKEN SOCIAL MEDIA LINKS REPORT\n")
                 f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("="*70 + "\n\n")
+                f.write("=" * 70 + "\n\n")
                 f.write(f"Total broken links: {len(self.broken_links)}\n\n")
-                
+
                 platform_groups = {}
                 for link in self.broken_links:
                     platform = link['platform'].upper()
                     if platform not in platform_groups:
                         platform_groups[platform] = []
                     platform_groups[platform].append(link)
-                
+
                 for platform, links in sorted(platform_groups.items()):
                     f.write(f"\n[{platform}] ({len(links)} broken links)\n")
-                    f.write("-"*50 + "\n")
+                    f.write("-" * 50 + "\n")
                     for link in links:
                         f.write(f"  URL: {link['url']}\n")
                         f.write(f"  Source: {link['source']}\n")
                         f.write(f"  Reason: {link['detail']}\n\n")
-            
+
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Broken links saved to: {filename}{Fore.RESET}{Style.RESET_ALL}")
-            
+                ui.emit("OK", "Broken links report saved", filename)
         except Exception as e:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Export broken links: {e}{Fore.RESET}{Style.RESET_ALL}")
-    
+                ui.emit("ERR", "Export broken links", str(e))
+
     def export_json(self, filename):
         try:
             data = {
@@ -783,26 +711,23 @@ class SocMedChecker:
             with open(filename, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Exported to JSON: {filename}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("OK", "Exported JSON", filename)
             return True
         except Exception as e:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Export JSON: {e}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("ERR", "Export JSON", str(e))
             return False
-    
+
     def export_csv(self, filename):
         try:
             found_links = [r for r in self.results if r.get('link') and r['link'] not in ['Not Found', 'Error']]
-            
             if not found_links:
                 if not self.quiet:
-                    safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[WRN] No links to export to CSV{Fore.RESET}{Style.RESET_ALL}")
+                    ui.emit("WRN", "No links to export to CSV")
                 return False
-            
             with open(filename, 'w', newline='', encoding='utf-8') as f:
                 writer = csv.writer(f)
                 writer.writerow(['Status', 'Website', 'Platform', 'Link', 'Server', 'Response Time', 'Broken Status'])
-                
                 for result in found_links:
                     broken_status = 'BROKEN' if any(b['url'] == result['link'] for b in self.broken_links) else 'ACTIVE'
                     writer.writerow([
@@ -814,100 +739,81 @@ class SocMedChecker:
                         f"{result.get('response_time', 0):.2f}s",
                         broken_status
                     ])
-            
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Exported to CSV: {filename}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("OK", "Exported CSV", filename)
             return True
         except Exception as e:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Export CSV: {e}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("ERR", "Export CSV", str(e))
             return False
-    
+
     def save_to_database(self):
         try:
             self.db.save_scan(self.results)
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Saved to database{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("OK", "Saved to database")
         except Exception as e:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Save to database: {e}{Fore.RESET}{Style.RESET_ALL}")
-    
+                ui.emit("ERR", "Save to database", str(e))
+
     def print_summary(self):
         if self.quiet:
             return
-        
-        safe_print(f"\n{Style.BRIGHT}{Fore.CYAN}[INF] Summary Report{Fore.RESET}{Style.RESET_ALL}")
-        safe_print(f"{Style.BRIGHT}{Fore.CYAN}[INF] Total Domains: {len(self.results)}{Fore.RESET}{Style.RESET_ALL}")
-        safe_print(f"{Style.BRIGHT}{Fore.CYAN}[INF] Total Links Found: {self.total_found}{Fore.RESET}{Style.RESET_ALL}")
-        
-        if self.stats:
-            safe_print(f"{Style.BRIGHT}{Fore.CYAN}[INF] Platform Statistics:{Fore.RESET}{Style.RESET_ALL}")
-            for platform, count in sorted(self.stats.items(), key=lambda x: x[1], reverse=True):
-                platform_color = self.get_platform_color(platform)
-                safe_print(f"{Style.BRIGHT}{platform_color}       {platform.upper()}: {count}{Fore.RESET}{Style.RESET_ALL}")
-        
+
         found_links = [r for r in self.results if r.get('link') and r['link'] not in ['Not Found', 'Error']]
-        
+
+        ui.section("Scan Summary")
+        ui.emit("INF", "Total domains scanned", str(len(self.results)))
+        ui.emit("INF", "Total links found", str(self.total_found))
+
+        if self.stats:
+            ui.print_table(ui.stats_table(self.stats))
+
         if found_links:
-            safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[RES] Found Links:{Fore.RESET}{Style.RESET_ALL}")
-            for result in found_links:
-                platform_color = self.get_platform_color(result.get('platform', ''))
-                is_broken = any(b['url'] == result['link'] for b in self.broken_links) if hasattr(self, 'broken_links') else False 
-                
-                if is_broken:
-                    safe_print(f"{Style.BRIGHT}{platform_color}[BROKEN-{result.get('platform', '').upper()}] {result['link']} -> {result['website']} [{result['status']}]{Fore.RESET}{Style.RESET_ALL}")
-                else:
-                    safe_print(f"{Style.BRIGHT}{platform_color}[ACTIVE-{result.get('platform', '').upper()}] {result['link']} -> {result['website']} [{result['status']}]{Fore.RESET}{Style.RESET_ALL}")
+            ui.section("Discovered Links", f"{len(found_links)} total")
+            ui.print_table(ui.results_table(found_links))
         else:
-            safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[WRN] No social media links found{Fore.RESET}{Style.RESET_ALL}")
-    
+            ui.emit("WRN", "No social media links found")
+
     def save_results(self, filename="results.txt"):
         if not self.results:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[!] No results to save{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("WRN", "No results to save")
             return
-        
         try:
             found_links = [r for r in self.results if r.get('link') and r['link'] not in ['Not Found', 'Error']]
-            
             with open(filename, 'w', encoding='utf-8') as f:
                 f.write("# SOCMED Checker Results\n")
                 f.write(f"# Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("# " + "="*60 + "\n\n")
+                f.write("# " + "=" * 60 + "\n\n")
                 f.write(f"Total Domains Checked: {len(self.results)}\n")
                 f.write(f"Total Links Found: {len(found_links)}\n")
-                
                 if self.stats:
                     f.write("\nPlatform Statistics:\n")
                     for platform, count in sorted(self.stats.items(), key=lambda x: x[1], reverse=True):
                         f.write(f"  {platform.upper()}: {count}\n")
-                
-                f.write("\n" + "-"*60 + "\n\n")
-                
+                f.write("\n" + "-" * 60 + "\n\n")
                 if found_links:
                     f.write("FOUND SOCIAL MEDIA LINKS:\n")
-                    f.write("-"*40 + "\n")
+                    f.write("-" * 40 + "\n")
                     for result in found_links:
                         is_broken = any(b['url'] == result['link'] for b in self.broken_links) if hasattr(self, 'broken_links') else False
                         status = "BROKEN" if is_broken else "ACTIVE"
                         f.write(f"[{result['status']}] {result['website']} [{result.get('platform', '').upper()}] {result['link']} [{status}]\n")
                     f.write(f"\n# Total found: {len(found_links)}\n")
-                    
                     if hasattr(self, 'broken_links') and self.broken_links:
                         f.write(f"\n# Broken links: {len(self.broken_links)}\n")
                         for link in self.broken_links:
                             f.write(f"#   {link['url']} - {link['detail']}\n")
                 else:
                     f.write("# No social media links found\n")
-            
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Results saved to: {filename}{Fore.RESET}{Style.RESET_ALL}")
-            
+                ui.emit("OK", "Results saved", filename)
             self.save_to_database()
-            
         except Exception as e:
             if not self.quiet:
-                safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Saving results: {e}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("ERR", "Saving results", str(e))
+
 
 def load_domains(filename):
     try:
@@ -915,36 +821,38 @@ def load_domains(filename):
             domains = [line.strip() for line in f if line.strip() and not line.startswith('#')]
         return domains
     except FileNotFoundError:
-        safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] File {filename} not found!{Fore.RESET}{Style.RESET_ALL}")
+        ui.emit("ERR", f"File {filename} not found")
         sys.exit(1)
     except Exception as e:
-        safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Loading file: {e}{Fore.RESET}{Style.RESET_ALL}")
+        ui.emit("ERR", "Loading file", str(e))
         sys.exit(1)
 
+
 def test_colors():
-    safe_print(f"\n{Style.BRIGHT}{Fore.CYAN}Testing color support...{Style.RESET_ALL}")
-    
+    ui.section("Terminal Color Test")
     if ColorUtils.supports_true_color():
-        safe_print(f"{Style.BRIGHT}{Fore.GREEN}✓ True color supported{Style.RESET_ALL}")
-        
-        test_colors = ['#FF0000', '#00FF00', '#0000FF', '#FF00FF', '#FFFF00', '#00FFFF', '#FF6B6B', '#4ECDC4']
-        safe_print(f"{Style.BRIGHT}{Fore.CYAN}Testing hex colors:{Style.RESET_ALL}")
-        for hex_color in test_colors:
-            ansi = ColorUtils.hex_to_ansi(hex_color)
-            if ansi:
-                rgb = ColorUtils.hex_to_rgb(hex_color)
-                safe_print(f"{ansi}████ {hex_color} RGB{rgb}{Style.RESET_ALL}")
+        ui.emit("OK", "True color supported")
     else:
-        safe_print(f"{Style.BRIGHT}{Fore.YELLOW}⚠ True color not supported, using 256 color mode{Style.RESET_ALL}")
-        
+        ui.emit("WRN", "True color not supported, using 256 color mode")
+
+    test_palette = ['#FF0000', '#00FF00', '#0000FF', '#FF00FF', '#FFFF00', '#00FFFF', '#FF6B6B', '#4ECDC4']
+    ui.emit("INF", "Hex color preview")
+    for hex_color in test_palette:
+        rgb = ColorUtils.hex_to_rgb(hex_color)
+        line = Text()
+        line.append("████ ", style=hex_color)
+        line.append(f"{hex_color}  ", style="bright_white")
+        line.append(f"RGB{rgb}", style="muted")
+        ui.console.print(line)
+
     try:
         import subprocess
         result = subprocess.run(['tput', 'colors'], capture_output=True, text=True)
         if result.returncode == 0:
-            colors = int(result.stdout.strip())
-            safe_print(f"{Style.BRIGHT}{Fore.GREEN}✓ {colors} colors available{Style.RESET_ALL}")
-    except:
+            ui.emit("OK", f"{int(result.stdout.strip())} colors available")
+    except Exception:
         pass
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -955,7 +863,7 @@ Examples:
   python socmed.py -l domains.txt -all
   python socmed.py -l domains.txt -ig -tele -yt -v
   python socmed.py -l domains.txt -custom custom.yaml -o results.json --json
-  python socmed.py -l domains.txt -config config.yaml -all
+  python socmed.py -l domains.txt -config config.yaml -all --telegram-run
   python socmed.py -l domains.txt --history
 
 Platforms:
@@ -966,6 +874,7 @@ Platforms:
   -tc    Twitch       -all   All Platforms
         """
     )
+    parser.add_argument('--version', action='version', version='SOCMED 2.1')
     parser.add_argument('-l', '--list', help='File containing list of domains/subdomains')
     parser.add_argument('-o', '--output', help='Output file for results')
     parser.add_argument('-config', '--config', help='Configuration file (YAML)')
@@ -974,12 +883,14 @@ Platforms:
     parser.add_argument('-v', '--verbose', action='store_true', help='Verbose mode')
     parser.add_argument('--quiet', action='store_true', help='Quiet mode - hide errors and progress')
     parser.add_argument('--test-colors', action='store_true', help='Test terminal color support')
-    
+
+    parser.add_argument('--telegram-run', action='store_true', help='Run as Telegram C2 Controller')
+
     parser.add_argument('--json', action='store_true', help='Export results to JSON')
     parser.add_argument('--csv', action='store_true', help='Export results to CSV')
     parser.add_argument('--db', action='store_true', help='Save results to database')
     parser.add_argument('--history', action='store_true', help='Show scan history')
-    
+
     platform_group = parser.add_argument_group('Platforms')
     platform_group.add_argument('-ig', '--instagram', action='store_true', help='Check Instagram')
     platform_group.add_argument('-tele', '--telegram', action='store_true', help='Check Telegram')
@@ -995,85 +906,96 @@ Platforms:
     platform_group.add_argument('-md', '--medium', action='store_true', help='Check Medium')
     platform_group.add_argument('-tc', '--twitch', action='store_true', help='Check Twitch')
     platform_group.add_argument('-all', '--all', action='store_true', help='Check all platforms')
-    
+
     parser.add_argument('-custom', '--custom-method', help='Custom YAML file with rules')
     parser.add_argument('--proxy', help='Proxy URL (e.g., http://user:pass@host:port)')
-    
+
     args = parser.parse_args()
-    
+
+    if args.telegram_run:
+        if not args.config:
+            ui.emit("ERR", "Config file required for Telegram mode. Use -config config.yaml")
+            sys.exit(1)
+        try:
+            from telegram_c2 import run_bot
+            run_bot(args.config)
+            return
+        except ImportError as e:
+            ui.emit("ERR", "Failed to import Telegram C2 module", str(e))
+            ui.emit("WRN", "Make sure telegram_c2.py exists and python-telegram-bot is installed")
+            sys.exit(1)
+
     if args.config:
         if not os.path.exists(args.config):
-            safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] Config file not found: {args.config}{Fore.RESET}{Style.RESET_ALL}")
+            ui.emit("ERR", f"Config file not found: {args.config}")
             sys.exit(1)
-    
+
     if args.history:
         db = DatabaseManager('scans.db')
         history = db.get_history(50)
-        safe_print(f"\n{Style.BRIGHT}{Fore.CYAN}Scan History:{Fore.RESET}{Style.RESET_ALL}")
-        safe_print("-" * 80)
+        ui.section("Scan History", "last 50 records")
         if history:
-            for entry in history:
-                safe_print(f"{Style.BRIGHT}{Fore.GREEN}{entry[0]}{Fore.RESET} | {entry[1]} | {entry[2]} | {entry[3]} | {entry[4]}{Style.RESET_ALL}")
+            ui.print_table(ui.history_table(history))
         else:
-            safe_print(f"{Style.BRIGHT}{Fore.YELLOW}No history found. Run a scan first with -all option.{Fore.RESET}{Style.RESET_ALL}")
+            ui.emit("WRN", "No history found. Run a scan first with -all option.")
         return
-    
+
     if args.test_colors:
         test_colors()
         return
-    
+
     print_banner()
-    
+
     platform_flags = [
-        args.instagram, args.telegram, args.youtube, args.tiktok, 
+        args.instagram, args.telegram, args.youtube, args.tiktok,
         args.twitter, args.facebook, args.linkedin, args.github,
         args.reddit, args.discord, args.spotify, args.medium,
         args.twitch, args.all
     ]
-    
+
     if not any(platform_flags):
         if not args.quiet:
-            safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[WRN] No platform specified. Auto-enabling -all mode{Fore.RESET}{Style.RESET_ALL}")
+            ui.emit("WRN", "No platform specified. Auto-enabling -all mode")
         args.all = True
-    
+
     platforms = {'all': args.all}
-    platform_names = ['instagram', 'telegram', 'youtube', 'tiktok', 'twitter', 
-                     'facebook', 'linkedin', 'github', 'reddit', 'discord',
-                     'spotify', 'medium', 'twitch']
-    
+    platform_names = ['instagram', 'telegram', 'youtube', 'tiktok', 'twitter',
+                      'facebook', 'linkedin', 'github', 'reddit', 'discord',
+                      'spotify', 'medium', 'twitch']
+
     if args.all:
         for p in platform_names:
             platforms[p] = True
     else:
         for p in platform_names:
             platforms[p] = getattr(args, p, False)
-    
+
     if not args.list:
-        safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] No domain list provided. Use -l option{Fore.RESET}{Style.RESET_ALL}")
+        ui.emit("ERR", "No domain list provided. Use -l option")
         sys.exit(1)
-    
+
     domains = load_domains(args.list)
     if not args.quiet:
-        safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Loaded {len(domains)} domains from {args.list}{Fore.RESET}{Style.RESET_ALL}")
-    
+        ui.emit("OK", f"Loaded {len(domains)} domains", args.list)
+
     checker = SocMedChecker(
         timeout=args.timeout,
         max_workers=args.workers,
         verbose=args.verbose,
         quiet=args.quiet
     )
-    
+
     if args.config:
         if checker.load_config(args.config):
             if not args.quiet:
-                safe_print(f"{Style.BRIGHT}{Fore.GREEN}[INF] Loaded config from {args.config}{Fore.RESET}{Style.RESET_ALL}")
-    
+                ui.emit("OK", f"Loaded config", args.config)
+
     checker.platforms = platforms
-    
+
     if args.custom_method:
         if checker.load_custom_rules(args.custom_method):
             if not args.quiet:
-                safe_print(f"{Style.BRIGHT}{Fore.GREEN}[INF] Loaded custom rules from {args.custom_method}{Fore.RESET}{Style.RESET_ALL}")
+                ui.emit("OK", f"Loaded custom rules", args.custom_method)
             for rule in checker.custom_rules:
                 platform = rule.get('name', '').lower()
                 if platform:
@@ -1082,32 +1004,31 @@ Platforms:
                     if color and color.startswith('#') and not args.quiet:
                         rgb = ColorUtils.hex_to_rgb(color)
                         if rgb:
-                            color_ansi = ColorUtils.hex_to_ansi(color)
-                            safe_print(f"{Style.BRIGHT}{Fore.CYAN}[INF] Custom platform '{platform}' using color {color_ansi}████{Style.RESET_ALL} {color} RGB{rgb}{Style.RESET_ALL}")
-    
+                            ui.emit("INF", f"Custom platform '{platform}'", f"{color} RGB{rgb}")
+
     if args.proxy:
         checker.session.proxies.update({
             'http': args.proxy,
             'https': args.proxy
         })
         if not args.quiet:
-            safe_print(f"{Style.BRIGHT}{Fore.GREEN}[INF] Using proxy: {args.proxy}{Fore.RESET}{Style.RESET_ALL}")
-    
+            ui.emit("INF", "Using proxy", args.proxy)
+
     if not args.quiet:
         enabled = [p for p, v in platforms.items() if v and p != 'all']
         if enabled:
-            safe_print(f"{Style.BRIGHT}{Fore.CYAN}[INF] Platforms: {', '.join(enabled)}{Fore.RESET}{Style.RESET_ALL}")
+            ui.emit("INF", "Platforms", ', '.join(enabled))
         if args.all:
-            safe_print(f"{Style.BRIGHT}{Fore.CYAN}[INF] Platforms: ALL{Fore.RESET}{Style.RESET_ALL}")
-    
+            ui.emit("INF", "Platforms", "ALL")
+
     start_time = time.time()
+
     checker.process_domains(domains)
-    
+    checker.mark_broken_links()
     checker.print_summary()
-    
+
     if args.output:
         base_name = os.path.splitext(args.output)[0]
-        
         if args.json:
             checker.export_json(f"{base_name}.json")
         elif args.csv:
@@ -1116,24 +1037,27 @@ Platforms:
             checker.save_results(args.output)
     else:
         checker.save_results("url_results.txt")
-    
+
     if args.json:
         checker.export_json("results.json")
     if args.csv:
         checker.export_csv("results.csv")
     if args.db:
         checker.save_to_database()
-    
+
     elapsed = time.time() - start_time
+
     if not args.quiet:
-        safe_print(f"\n{Style.BRIGHT}{Fore.GREEN}[INF] Completed in {elapsed:.2f}s{Fore.RESET}{Style.RESET_ALL}")
+        ui.section("Finished")
+        ui.emit("OK", f"Completed in {elapsed:.2f}s")
+
 
 if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        safe_print(f"\n{Style.BRIGHT}{Fore.YELLOW}[!] Process interrupted by user{Fore.RESET}{Style.RESET_ALL}")
+        ui.emit("WRN", "Process interrupted by user")
         sys.exit(0)
     except Exception as e:
-        safe_print(f"\n{Style.BRIGHT}{Fore.RED}[ERR] {e}{Fore.RESET}{Style.RESET_ALL}")
+        ui.emit("ERR", str(e))
         sys.exit(1)
